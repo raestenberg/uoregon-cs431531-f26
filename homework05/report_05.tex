@@ -53,7 +53,7 @@ of being copied.
 OpenMP splits the work of the ranks multiplying their pieces of the matrix across threads. Then it sums the results in its own full result vector copy. The two nonzeros are able to be in the same row so two threads could try to update the same entry at the same time. In We have each row have it's own lock to prevent this, since only one thread is allowed to update it at once.
 
 There is an extra check on the last rank since its piece has padding form step 3. The row numbers in the file start 1 one so we subtract 1 from each one. A padded entry has a row number of 0, which would turn into $-1$ and point outside the result vector. We have the last rank skip the padding, making it only process its real nonzeros to avoid this.
-To avoid this,
+
 
 \subsection{Step 5: Combine the results}
 The result vector of each rank only has part of each row's total. One MPI
@@ -106,32 +106,14 @@ being around 4.6 ms. The Load and Store is what was changed the most between run
 Both of these read or write files on the shared file system of the clusters,
 and the speed is dependent on what other users are doing at the time.
 
-% ---- Fill in only if you run multi-node tests; otherwise delete ----
-\begin{table}[h]
-\centering
-\begin{tabular}{lrrr}
-\hline
-Nodes & Scatter & SpMV & Reduce \\
-\hline
-1 & -- & -- & -- \\  % fill in
-2 & -- & -- & -- \\  % fill in
-4 & -- & -- & -- \\  % fill in
-\hline
-\end{tabular}
-\caption{Multi-node runs: 1 rank per node, 28 OpenMP threads per rank
-(times in seconds).}
-\label{tab:nodes}
-\end{table}
-% -------------------------------------------------------------------
-
 %==================================================
 \section{Discussion}
 
 \textbf{Communication has a higher cost  than computing.} 
-Moving the data took around 4.5 m/s which was 6 times longer than the SpMV took, with that taking only around 4.5 m/s. This difference in time is a result of each nonzero needing only 2 floating operations with 16 bytes of data (4 for row index, 4 for col index, 8 for value). Sending nonzeros between ranks is a longer than actually just using it, so on a single multiply, it doesn't pay off to split the matrix through ranks. If the matrix were scarrted once and reused on different multiples, then it would pay off, since the scatter cost is spread between all of them.
+Moving the data (broadcast, scatter, and reduce) took around 33 ms, which was about 7 times longer than the SpMV, which took only around 4.6 ms. This difference in time is a result of each nonzero needing only 2 floating operations with 16 bytes of data (4 for row index, 4 for col index, 8 for value). Sending nonzeros between ranks is a longer than actually just using it, so on a single multiply, it doesn't pay off to split the matrix through ranks. If the matrix were scarrted once and reused on different multiples, then it would pay off, since the scatter cost is spread between all of them.
 
 \textbf{The biggest cost is loading the file.} 
-We have to read 60 MB of text file on rank 0 and it took 1.38 seconds, which totaled to 95 percent of the time. There is only once rank that does this, so it would not make it any faster to add another rank.
+We have to read 60 MB of text file on rank 0 and it took 0.80 seconds on average, which totaled to about 91 percent of the time. There is only once rank that does this, so it would not make it any faster to add another rank.
 
 %==================================================
 \section{Conclusion}
