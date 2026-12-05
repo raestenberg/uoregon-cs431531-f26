@@ -77,26 +77,34 @@ $62{,}451$ entries matched.
 
 \subsection{Timing}
 Table~\ref{tab:time} shows the time for each step on 1 node with
-8 ranks. All times were measured on rank~0 using \texttt{MPI\_Wtime}.
+8 ranks. We ran the program 3 times in the same job and also report the
+average. All times were measured on rank~0 using \texttt{MPI\_Wtime}.
 
 \begin{table}[h]
 \centering
-\begin{tabular}{lr}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
 \hline
-Step & Time (s) \\
+Step & Run 1 & Run 2 & Run 3 & Avg \\
 \hline
-Load (rank 0)   & 1.383993 \\
-Vec Bcast       & 0.016914 \\
-Mat Scatter     & 0.010955 \\
-Lock Init       & 0.000373 \\
-COO SpMV        & 0.004522 \\
-Res Reduce      & 0.001273 \\
-Store (rank 0)  & 0.025727 \\
+Load (rank 0)  & 0.899912 & 0.770551 & 0.735114 & 0.801859 \\
+Vec Bcast      & 0.021079 & 0.020317 & 0.015703 & 0.019033 \\
+Mat Scatter    & 0.013003 & 0.012551 & 0.011882 & 0.012479 \\
+Lock Init      & 0.000361 & 0.000386 & 0.000382 & 0.000376 \\
+COO SpMV       & 0.004679 & 0.004637 & 0.004571 & 0.004629 \\
+Res Reduce     & 0.001309 & 0.001223 & 0.002332 & 0.001621 \\
+Store (rank 0) & 0.034807 & 0.060336 & 0.023934 & 0.039692 \\
 \hline
 \end{tabular}
-\caption{Time per step, 1 node, 8 ranks.}
+\caption{Time per step in seconds, 1 node, 8 ranks, 3 runs.}
 \label{tab:time}
 \end{table}
+
+We can see that the COO SpMV time was consistent in all of its 3 runs, with each
+being around 4.6 ms. The Load and Store is what was changed the most between runs.
+Both of these read or write files on the shared file system of the clusters,
+and the speed is dependent on what other users are doing at the time.
 
 % ---- Fill in only if you run multi-node tests; otherwise delete ----
 \begin{table}[h]
