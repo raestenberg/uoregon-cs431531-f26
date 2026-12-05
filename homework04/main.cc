@@ -600,7 +600,33 @@ void convert_csr_to_ell(unsigned int* csr_row_ptr, unsigned int* csr_col_ind,
                         unsigned int** ell_col_ind, double** ell_vals, 
                         int* n_new)
 {
-    // COMPLETE THIS FUNCTION
+    int max_row = 0;
+    for(int i = 0; i < m; i++) {
+        int row_len = csr_row_ptr[i + 1] - csr_row_ptr[i];
+        if(row_len > max_row) {
+            max_row = row_len;
+        }
+    }
+
+    size_t total = (size_t) m * max_row;
+    unsigned int* col_ = (unsigned int*) calloc(total, sizeof(unsigned int));
+    assert(col_);
+    double* vals_ = (double*) calloc(total, sizeof(double));
+    assert(vals_);
+
+    for(int i = 0; i < m; i++) {
+        unsigned int row_begin = csr_row_ptr[i];
+        unsigned int row_end   = csr_row_ptr[i + 1];
+        for(unsigned int k = row_begin; k < row_end; k++) {
+            unsigned int j = k - row_begin; 
+            col_[(size_t) j * m + i]  = csr_col_ind[k];
+            vals_[(size_t) j * m + i] = csr_vals[k];
+        }
+    }
+
+    *ell_col_ind = col_;
+    *ell_vals = vals_;
+    *n_new = max_row;
 }
 
 

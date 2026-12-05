@@ -1,0 +1,145 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.6in]{geometry}
+\usepackage{float}
+\usepackage{setspace}
+\usepackage[compact,small]{titlesec}
+\usepackage{enumitem}
+\setstretch{1.75}
+\setlist{nosep,leftmargin=*}
+\setlength{\columnsep}{0.25in}
+\setlength{\textfloatsep}{6pt}
+\setlength{\abovecaptionskip}{2pt}
+\titlespacing*{\section}{0pt}{4pt}{0pt}
+\titlespacing*{\subsection}{0pt}{2pt}{0pt}
+\renewcommand{\arraystretch}{1.3}
+
+\title{\vspace{-0.4in}CS 431/531 Homework 4}
+\author{Eleanor Stenberg}
+\date{\vspace{-0.3in}}
+
+\begin{document}
+\maketitle
+
+\section{Project overview}
+In this project, we are running a sparse matrix–vector multiplication, b = Ax, on a GPU. We test two storage formats, that we have taken from Section 3.2 of the NVIDIA paper: CSR and ELLPACK (ELL), with a test matrix cant. After we complete the  symmetric half, it has 62{,}451 rows and 4{,}007{,}383 non-zeros. Each multiply does $2 \cdot nnz \approx 8.01$ million floating-point operations, and with such little math for the amount of data we are reading, both kernels are limited by memory bandwidth, not by compute.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{|l|r|}
+\hline
+Property & Value \\ \hline
+Rows & 62,451 \\ \hline
+Columns & 62,451 \\ \hline
+Non-zeros & 4,007,383 \\ \hline
+Average non-zeros per row & 64.2 \\ \hline
+Shortest row & 1 \\ \hline
+Longest row & 78 \\ \hline
+Rows longer than 64 & 37,338 \\ \hline
+ELL width (longest row) & 78 \\ \hline
+ELL slots & 4,871,178 \\ \hline
+ELL padding & 17.7\% \\ \hline
+\end{tabular}
+\caption{Matrix statistics}
+\end{table}
+
+\section{Implementation}
+\subsection{CSR}
+We start with allocate-csr-gpu copying all the input vectors $x$ alongside the CSR arrays into the GPU, and afterwards making space for our output vector $b$.
+
+Each row is given its own thread blocks by the CSR kernel, and the threads are the nonzeros of that row. Each thread is taking each $T$-th entry, and starts from its own position. Since all threads that are neighboring read neighboring entries, they can be grabbed together by the GPU resulting in faster reads. 
+
+Each thread saves the sum of its share into save memory and then they combine the results into pairs. They half the number of values each round, waiting for the others after each round. At the end when only one value remains, thread 0 writes it to $b$. Since  values  half each round, the number of threads per block has to be a power of two.
+
+\subsection{ELL}
+convert-csr-to-ell makes every row padded with zeros, so that the longest row is the same length, making each row 78 entries, storing data in cols. The kernel doesn't have to skip the zeros, since they don't add anything to the answer. allocate-ell-gpu then copies the padded arrays and $x$ to the GPU and makes room for $b$. Each row gets one thread from the kernel,looping 78 times. It loads fast since neighbouring threads read neighbouring data, and all the rows are the same length, so no thread has to wait on another.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{|l|c|c|}
+\hline
+ & CSR & ELL \\ \hline
+Blocks & 62,451 & 976 \\ \hline
+Threads per block & 64 & 64 \\ \hline
+Work per thread & part of 1 row & 1 row \\ \hline
+Shared memory & 512 bytes & none \\ \hline
+Syncs per row & 7 & 0 \\ \hline
+\end{tabular}
+\caption{Launch setup at 64 threads}
+\end{table}
+
+\section{Setup}
+The code was built from the Makefile we were given, using nvcc version
+11.2 for an A100 GPU (\texttt{sm\_80}). it was run on a Talapas GPU node
+using \texttt{spmv.srun}, running each kernel 100 times. The report averages time per run through a measurement of CUDA's built in timer. In comparison, the CPU baseline is
+the OpenMP version of CSR running on 28 threads. To check accuracy, compared the GPU ELL and CPU results: 
+\[
+  \lVert b_{\text{GPU}} - b_{\text{CPU}} \rVert_2 = 1.20 \times 10^{-10},
+\]
+just normal rounding error.
+
+\section{Results}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{|l|c|c|c|c|}
+\hline
+Version & Time per itr (s) & GFLOP/s & GB/s & Speedup \\ \hline
+CPU CSR & 0.00025964 & 30.9 & 190 & 1.00 \\ \hline
+GPU CSR & 0.00011366 & 70.5 & 434 & 2.28 \\ \hline
+GPU ELL & 0.00006630 & 120.9 & 897 & 3.92 \\ \hline
+\end{tabular}
+\caption{Results at 64 threads}
+\end{table}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{|l|c|c|}
+\hline
+Array & CSR (MB) & ELL (MB) \\ \hline
+vals & 32.06 & 38.97 \\ \hline
+col\_ind & 16.03 & 19.48 \\ \hline
+row\_ptr & 0.25 & 0 \\ \hline
+x & 0.50 & 0.50 \\ \hline
+b & 0.50 & 0.50 \\ \hline
+Total & 49.34 & 59.45 \\ \hline
+\end{tabular}
+\caption{Memory traffic per iteration}
+\end{table}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{|l|r|}
+\hline
+Stage & Time (s) \\ \hline
+Load & 0.6774 \\ \hline
+Convert & 0.0300 \\ \hline
+GPU alloc and copy & 0.6133 \\ \hline
+GPU CSR SpMV (100 itr) & 0.0114 \\ \hline
+GPU ELL SpMV (100 itr) & 0.0067 \\ \hline
+CPU CSR SpMV (100 itr) & 0.0260 \\ \hline
+\end{tabular}
+\caption{Program time breakdown}
+\end{table}
+
+\begin{table}[H]\centering\small
+\begin{tabular}{|c|c|c|}
+\hline
+Threads & CSR time (s) & ELL time (s) \\ \hline
+32 & 0.00017177 & 0.00006803 \\ \hline
+64 & 0.00011366 & 0.00006630 \\ \hline
+128 & 0.00013642 & 0.00022873 \\ \hline
+256 & 0.00025837 & 0.00008127 \\ \hline
+512 & 0.00053182 & 0.00006190 \\ \hline
+\end{tabular}
+\caption{Time per iteration vs.\ threads per block}
+\end{table}
+
+\section{Discussion}
+
+In our project we found that ELL was the fastest version, running 1.71 times faster than GPU CSR and 3.92 time faster than CPU, depite the padding having it move 20.5 more data. This shows us that the speedup doesn't come from reading less data, but rather from the way the work is split.
+
+Majority of CSR just had its time on overhead instead of doing math. Since each row is around 64 nonzeros with each block hacing 64 threads, every thread only has to do one or two of the small multiply add equations. After, there are six rounds the threads have for summing their results. In here, there are seven points that make them depend on the others. Each round has half of the threads that are still working drop out and sit, and 59.8 percent of the rows are more than 64, so they need more than one pass. in the second pass, not all threads are used, so a lot of the block is just waiting. CSR also runs 62,451 small blocks with one per row, while ELL has 976 blocks that can run in the same loop, meaning the GPU can spend less block scheduling time for ELL.
+
+The row lengths in cant are mainly symmetric allowing ELL to work well here. The longest row is 78 entries, and the average row is 64, so 17.7 percent of ELL's slots are just wasted on padding. If there were longer rows in the matrix, all of the rows would need padding to that length, making ELL lose its advantage.
+
+Finally, it takes aroun .61 seconds to copy data to the GPU takes 0.61 s, almost 54 times
+longer than all 100 CSR runs combined (0.0114 s). This means that its only worth it to move  the matrix to the GPU when we use the same matrix is many times.
+
+\section{Conclusion}
+Each of the GPU versions beat the 28 thread CPU version, with ELL having the best format for cant. The column-major padded layout gave combined loads wihtout divergence or reduction. This advantage outweighs the cost of reading 20.5 percent more data.
+\end{document}
