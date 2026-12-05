@@ -34,12 +34,16 @@ static inline uint64_t ReadTSC(void)
     result = result << 32;
     result = result | lower;
     return result;
+        #elif defined(__aarch64__)
 
-#endif // defined(__i386__)
+    uint64_t x;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(x));
+    return x;
+#endif
 }
 
 void InitTSC(void);
 
 double ElapsedTime(uint64_t ticks);
 
-#endif // COMMON_H_
+#endif 

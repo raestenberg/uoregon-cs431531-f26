@@ -1,0 +1,193 @@
+\documentclass[11pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+\title{Parallel Sparse Matrix-Vector Multiply with OpenMP}
+\author{Eleanor Stenberg \\ CS 431, Homework 3}
+\date{}
+
+\begin{document}
+\maketitle
+
+%==================================================
+\section{Introduction}
+The goal of this project is to compute y = Ax, with A being a sparse matrix. Sparse matrices are majority zeros, meaning that we can only store the nonzero values, called a sparse matrix vector multiply, or SpMV. 
+
+We can store this matrix in two different ways. The first is COO, Coordinate format, which stores a sparse matrix in rows, cols, and values, only listing the nonzero values. The other is CSR, Compressed Sparse Rows, which stores a sparse matrix similar to COO, except it's nonzeros are sorted by row. Each of these styles will have a serial and parallel version, resulting in four versions. 
+
+%==================================================
+\section{Formats}
+
+COO Coordinate Format. There are three arrays that each have one entry per each nonzero:
+it has a  row, a column, and a value. The order of the nonzeros can be anything.
+
+CSR Compressed Sparse Row. Nonzeros are sorted by row. CSR keeps the value and column arrays but replaces the row array with \texttt{row\_ptr}. The nonzeros for row $r$ are stored in positions \texttt{row\_ptr[$r$]} through \texttt{row\_ptr[$r+1$]}$\,-\,1$. This uses less memory and tells us where each row starts and ends.
+
+%==================================================
+\section{Implementation}
+
+\subsection{Converting COO to CSR}
+Our file counts from 1. Start by subtracting one from each index. Afterwards:
+\begin{enumerate}
+  \item Count all of the nonzeros in each row. This is parallel. Two
+  threads may add to the same row, so each add is \texttt{atomic}.
+  \item \textbf{Prefix sum} the counts to get \texttt{row\_ptr}. This
+  is parallel and runs in rounds. In each round, every element adds the
+  value 1, 2, 4, \dots\ spots to its left. We use two arrays and swap
+  them each round, so no thread reads a value that is being changed.
+  62,451 rows takes 16 rounds.
+  \item \textbf{Scatter} each nonzero into its row's next open slot.
+  This is serial.
+\end{enumerate}
+
+\subsection{COO SpMV}
+For each nonzero: \texttt{y[row] += val * x[col]}.
+
+In parallel, threads split the nonzeros. Two threads could update the
+same \texttt{y[row]} at once and lose a result. So each row has a lock.
+A thread locks the row, updates it, then unlocks it.
+
+\subsection{CSR SpMV}
+For each row, add up \texttt{val * x[col]} in a local variable. Then
+write it to \texttt{y[row]} once.
+
+In parallel, threads split the \emph{rows}. Each row belongs to one
+thread, so no two threads write the same spot. No locks are needed.
+
+%==================================================
+\section{Method}
+The \texttt{cant} matrix is symmetric, so the file only stores half of
+it. With both halves, it is $62{,}451 \times 62{,}451$ with about 4
+million nonzeros.
+
+Each version runs 100 times. We report the total time. We tested 1, 2,
+4, and 8 threads on an Apple Silicon MacBook Pro. We used GCC 16,
+because Apple's \texttt{gcc} is really Clang and has no OpenMP.
+
+The given timer only worked on Intel and PowerPC. On Apple Silicon it
+returned 0 or 1 second. We added an ARM timer that reads the
+\texttt{cntvct\_el0} counter.
+
+\textbf{Correctness.} \texttt{diff myans.mtx cant/ans.mtx} printed
+nothing, so our CSR answer matches exactly.
+
+%==================================================
+\section{Results}
+
+\subsection{Time}
+Table~\ref{tab:time} shows the time for 100 runs. Serial versions do
+not use threads, so their times stay about the same.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{ccccc}
+\toprule
+Threads & COO par & CSR par & COO ser & CSR ser \\
+\midrule
+1 & 1.595 & 0.485 & 0.913 & 0.478 \\
+2 & 0.882 & 0.251 & 0.914 & 0.476 \\
+4 & 0.461 & 0.130 & 0.923 & 0.485 \\
+8 & 0.374 & 0.107 & 0.921 & 0.486 \\
+\bottomrule
+\end{tabular}
+\caption{Time in seconds for 100 runs.}
+\label{tab:time}
+\end{table}
+
+\subsection{Speedup}
+Speedup is serial time divided by parallel time. The best possible
+speedup equals the number of threads (Table~\ref{tab:speedup}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{cccc}
+\toprule
+Threads & Ideal & COO & CSR \\
+\midrule
+1 & 1 & 0.57 & 0.99 \\
+2 & 2 & 1.04 & 1.90 \\
+4 & 4 & 2.00 & 3.72 \\
+8 & 8 & 2.47 & 4.53 \\
+\bottomrule
+\end{tabular}
+\caption{Speedup over serial.}
+\label{tab:speedup}
+\end{table}
+
+\subsection{Throughput}
+Each nonzero takes 2 operations: a multiply and an add. So 100 runs is
+about $8 \times 10^{8}$ operations. Operations divided by time gives
+GFLOP/s, or billions of operations per second (Table~\ref{tab:gflops}).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lc}
+\toprule
+Version & GFLOP/s \\
+\midrule
+COO serial & 0.88 \\
+CSR serial & 1.68 \\
+COO parallel, 8 threads & 2.14 \\
+CSR parallel, 8 threads & 7.47 \\
+\bottomrule
+\end{tabular}
+\caption{Throughput.}
+\label{tab:gflops}
+\end{table}
+
+\subsection{Conversion}
+Converting COO to CSR took 0.031\,s with 1 thread and 0.021\,s with 8
+threads.
+
+%==================================================
+\section{Discussion}
+
+\subsection{CSR vs.\ COO}
+CSR was always faster. It was about 2$\times$ faster in serial and
+about 3.5$\times$ faster at 8 threads.
+
+Even in serial, COO touches memory more. For every nonzero, it reads a
+row index, then reads and writes \texttt{y[row]}. CSR keeps the sum in
+a register and writes to memory once per row.
+
+\subsection{Parallel vs.\ Serial COO}
+Parallel COO took 1.6\,s with 1 thread and serial took 0.9\,s. The math is the same on both, and with one thread, there is no waiting on a lock, so the extra 0.7\,s is just the locking and unlocking 400 million times.
+
+There are more threads that split this cost, however there is a lock needed for every nonzero. So
+COO needs 2 threads just to tie serial, and only reaches 2.5$\times$ at
+8 threads.
+
+\subsection{Parallel vs.\ Serial CSR}
+Parallel CSR matched serial wiht 1 thread and OpenMP adds
+almost no cost without locks. Up to 4 threads, speedup was close to ideal
+(3.7$\times$), since each thread works on its own rows.
+
+From 4 to 8 threads, speedup only went from 3.7$\times$ to
+4.5$\times$. Two likely reasons:
+\begin{itemize}
+  \item \textbf{Memory is the bottleneck.} SpMV does 2 operations for
+  every 12 bytes it loads (an 8-byte value and a 4-byte column index).
+  More threads add more math power but not more memory speed. So
+  threads end up waiting on memory.
+  \item \textbf{Not all cores are equal.} Apple Silicon has fast cores
+  and slower efficiency cores. Extra threads may run on the slow ones.
+\end{itemize}
+
+\subsection{Is Converting Worth It?}
+The one-time conversion costs about 0.02,s, while CSR saves roughly 0.27,s per 100 runs over COO at 8 threads. The conversion therefore pays off almost immediately.
+
+Converting only got 1.5$\times$ faster with 8 threads. The index fix
+and scatter steps are serial, and the count step uses an atomic for
+every nonzero.
+
+\subsection{Limitations}
+
+Each test was ran only once and not averaged. Minor changes, like the serial COO shifting up 0.913 to 0.923,s, reflect measurement noise instead of a real differences. Only the CSR result was checked against the reference with \texttt{diff}.
+%==================================================
+\section{Conclusion}
+In conclusion, we found that CSR was the better format. It worked two times faster in serial than COO and had a speed up of almost 4.5 times with 8 threads and having no locks. The reasoning was that COO got held back on every nonzero, needing a lock. With 1 thread it was slower than serial and with 8 threads it was only 2.5 times. With CSR, converting is cheaps and pays off fast.
+
+\end{document}

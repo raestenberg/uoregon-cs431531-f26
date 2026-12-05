@@ -349,6 +349,72 @@ void convert_coo_to_csr(int* row_ind, int* col_ind, double* val,
                         double** csr_vals)
 
 {
+    // split nonzeros across threads
+    for(int i = 0; i < nnz; i++) {
+        row_ind[i] = row_ind[i] - 1;  
+        col_ind[i] = col_ind[i] - 1;  
+    }
+
+    // make  3 csr arrays 
+    // row start
+    unsigned int* ptr = (unsigned int*) malloc(sizeof(unsigned int) * (m + 1)); 
+    unsigned int* cols = (unsigned int*) malloc(sizeof(unsigned int) * nnz);    
+    double* vals = (double*) malloc(sizeof(double) * nnz);    
+
+        // count nonzeros per row 
+    unsigned int* count = (unsigned int*) calloc(m, sizeof(unsigned int));  
+
+    #pragma omp parallel for   
+    for(int i = 0; i < nnz; i++) {
+        #pragma omp atomic  
+        count[row_ind[i]]++; 
+    }
+
+    // turn counts into running totals
+    unsigned int* temp = (unsigned int*) malloc(sizeof(unsigned int) * m);   
+    unsigned int* in = count;
+    unsigned int* out = temp;  
+    for(int d = 1; d < m; d = d * 2) {  
+        #pragma omp parallel for 
+        for(int i = 0; i < m; i++) {
+            if(i >= d) {
+                out[i] = in[i] + in[i - d];  
+            } else {
+                out[i] = in[i];   
+            }
+        }
+        unsigned int* t = in;  
+        in = out;
+        out = t;
+    }
+
+    // fill ptr from  running totals
+    ptr[0] = 0;   
+    #pragma omp parallel for   
+    for(int i = 0; i < m; i++) {
+        ptr[i + 1] = in[i];  
+    }
+
+    // drop each nonzero into row's slot 
+    unsigned int* next = (unsigned int*) malloc(sizeof(unsigned int) * m);  
+    for(int i = 0; i < m; i++) {
+        next[i] = ptr[i];  
+    }
+    for(int i = 0; i < nnz; i++) {
+        int row = row_ind[i];       
+        unsigned int spot = next[row];  
+        cols[spot] = col_ind[i];    
+        vals[spot] = val[i];  
+        next[row]++;      
+    }
+
+    // clean up and give result
+    free(count); 
+    free(temp);
+    free(next);
+    *csr_row_ptr = ptr;   
+    *csr_col_ind = cols;   
+    *csr_vals = vals;   
 }
 
 /* Reads in a vector from file.
@@ -389,43 +455,79 @@ void read_vector(char* fileName, double** vector, int* vecSize)
     *vecSize = vector_size;
 }
 
-/* SpMV function for COO stored sparse matrix
- */
 void spmv_coo(unsigned int* row_ind, unsigned int* col_ind, double* vals, 
               int m, int n, int nnz, double* vector_x, double *res, 
               omp_lock_t* writelock)
 {
+    // wipe answer to 0 so old runs don't pile up
+    for(int i = 0; i < m; i++) {
+        res[i] = 0.0;
+    }
+
+    // go through every nonzero, split across threads
+    #pragma omp parallel for
+    for(int i = 0; i < nnz; i++) {
+        int row = row_ind[i];   // which row it's in
+        int col = col_ind[i];   // which column it's in
+        omp_set_lock(&writelock[row]);     // grab this row's lock so nobody else writes to it right now
+        res[row] += vals[i] * vector_x[col];   // value times matching x entry, add it on
+        omp_unset_lock(&writelock[row]);   // let go so other threads can use this row
+    }
 }
 
 
 
-/* SpMV function for CSR stored sparse matrix
- */
 void spmv(unsigned int* csr_row_ptr, unsigned int* csr_col_ind, 
           double* csr_vals, int m, int n, int nnz, 
           double* vector_x, double *res)
 {
+    // have rows split across threads
+    #pragma omp parallel for  
+    for(int row = 0; row < m; row++) {
+        // running total for the row 
+        double sum = 0.0; 
+        // go through the row's nonzeros
+        for(unsigned int j = csr_row_ptr[row]; j < csr_row_ptr[row + 1]; j++) {
+            sum += csr_vals[j] * vector_x[csr_col_ind[j]];  
+        }
+        res[row] = sum;  
+    }
 }
-
 
 /* SpMV function for COO stored sparse matrix
  */
 void spmv_coo_ser(unsigned int* row_ind, unsigned int* col_ind, double* vals, 
                   int m, int n, int nnz, double* vector_x, double *res)
 {
+    // loop through all rows of answer 
+    for(int i = 0; i < m; i++) {
+        // put it back to 0 so runs dont pile
+        res[i] = 0.0;  
+    }
+
+    // loop through every nonzero in matrix
+    for(int i = 0; i < nnz; i++) {
+        int row = row_ind[i];  
+        int col = col_ind[i];  
+        res[row] += vals[i] * vector_x[col];  
+    }
 }
 
 
-
-/* SpMV function for CSR stored sparse matrix
- */
 void spmv_ser(unsigned int* csr_row_ptr, unsigned int* csr_col_ind, 
               double* csr_vals, int m, int n, int nnz, 
               double* vector_x, double *res)
 {
+    // go through every row
+    for(int row = 0; row < m; row++) {
+        double sum = 0.0;  
+        // go through row's nonzeros 
+        for(unsigned int j = csr_row_ptr[row]; j < csr_row_ptr[row + 1]; j++) {
+            sum += csr_vals[j] * vector_x[csr_col_ind[j]]; 
+        }
+        res[row] = sum;  
+    }
 }
-
-
 
 /* Save result vector in a file
  */
