@@ -1,0 +1,29 @@
+#!/bin/bash
+#SBATCH --account=cis431_531     ### change this to your actual charge account 
+#SBATCH --partition=compute      ### queue to submit to
+#SBATCH --job-name=mpi_test	     ### job name
+#SBATCH --output=mpi_test_%A.out ### file in which to store job stdout
+#SBATCH --error=mpi_test_%A.err  ### file in which to store job stderr
+#SBATCH --time=5                 ### wall-clock time limit, in minutes
+#SBATCH --mem=100000M            ### memory limit per node, in MB
+#SBATCH --nodes=1                ### number of nodes to use
+#SBATCH --ntasks-per-node=8      ### number of tasks to launch per node
+#SBATCH --cpus-per-task=1        ### number of cores for each task
+
+module purge
+module load openmpi/4.1.5
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+
+echo "CONFIG nodes=$SLURM_NNODES ranks=$SLURM_NTASKS threads=$OMP_NUM_THREADS"
+
+for i in 1 2 3; do
+    echo "=== run $i ==="
+    srun --mpi=pmix ./spmv cant/cant.mtx cant/b.mtx ./ans_$SLURM_JOB_ID.mtx
+done
+
+if [ -f ans_$SLURM_JOB_ID.mtx ]; then
+    awk 'NR==FNR{a[FNR]=$1;next}{d=a[FNR]-$1;if(d<0)d=-d;if(d>1e-6)bad++}END{if(bad)print bad" MISMATCHES";else print "all match"}' cant/ans.mtx ans_$SLURM_JOB_ID.mtx
+    rm ans_$SLURM_JOB_ID.mtx
+else
+    echo "NO RESULT FILE - run failed"
+fi

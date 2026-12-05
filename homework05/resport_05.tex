@@ -1,0 +1,135 @@
+\documentclass[11pt,twocolumn]{article}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath}
+
+\title{Distributed Sparse Matrix-Vector Multiply with MPI}
+\author{Eleanor Stenberg \\ CS 431, Project 5}
+\date{}
+
+\begin{document}
+\maketitle
+
+%==================================================
+\section{Introduction}
+In this project we compute y = Ax, with A being a sparse matrix and x being a
+vector. We saw earlier projects running this on one machine with OpenMP or on a GPU. However, here, we split the work through several different separate processes. This are called ranks, which do not share memory, and use MPI. Ranks do not share memory. Ranks are only able to share data through sending messages. Our task was to finalize the spmv-coo-naive() function, which splits the nonzeros of A in an even through the all ranks. A partial answer is computer through eacy rank, with the partial answers adding together on rank~0.
+
+%==================================================
+\section{Method}
+
+We store the matrix in COO format, keeping three arrays. On each nonzero k, \texttt{row\_ind[k]} gives its row, \texttt{col\_ind[k]}
+gives its column, and \texttt{val[k]} gives its value. Every nonzero does
+one multiply-add:
+\begin{equation}
+  y[\,r_k\,] \mathrel{+}= v_k \cdot x[\,c_k\,]
+\end{equation}
+Since the nonzeros don't depend on the others, any rank is able to handle any of them. The only important piece is that all the pieces that are for the same row are summed together. Rank~0 reads the matrix and the vector from disk. After that, the function
+runs in five steps.
+
+\subsection{Step 1: Split the work}
+With $P$ ranks and $N_{nz}$ nonzeros, rank~0 figures out how many
+nonzeros each rank gets:
+\begin{equation}
+  \text{nnz\_per\_rank} = \left\lceil \frac{N_{nz}}{P} \right\rceil
+\end{equation}
+We round up so that no nonzeros get left out.
+
+\subsection{Step 2: Broadcast sizes and $x$}
+Rank~0 uses \texttt{MPI\_Bcast} to send the sizes (\texttt{nnz\_per\_rank},
+$N_{nz}$, $m$, and $n$) to every rank. Each rank uses these to make space
+for $x$, and then $x$ itself is broadcast. Every rank needs the whole
+vector, because its nonzeros could point to any column.
+
+\subsection{Step 3: Scatter the matrix}
+\texttt{MPI\_Scatter} has to send the same number of entries to every
+rank. Since $N_{nz}$ usually doesn't divide evenly, rank~0 first pads its
+three arrays with zeros until they hold exactly
+$P \cdot \text{nnz\_per\_rank}$ entries. It then does three scatters, one
+each for \texttt{row\_ind}, \texttt{col\_ind}, and \texttt{val}. Rank~0
+uses \texttt{MPI\_IN\_PLACE}, so its own piece stays where it is instead
+of being copied.
+
+\subsection{Step 4: Local SpMV}
+OpenMP splits the work of the ranks multiplying their pieces of the matrix across threads. Then it sums the results in its own full result vector copy. The two nonzeros are able to be in the same row so two threads could try to update the same entry at the same time. In We have each row have it's own lock to prevent this, since only one thread is allowed to update it at once.
+
+There is an extra check on the last rank since its piece has padding form step 3. The row numbers in the file start 1 one so we subtract 1 from each one. A padded entry has a row number of 0, which would turn into $-1$ and point outside the result vector. We have the last rank skip the padding, making it only process its real nonzeros to avoid this.
+To avoid this,
+
+\subsection{Step 5: Combine the results}
+The result vector of each rank only has part of each row's total. One MPI
+call adds all the vectors together, entry by entry, and collects the
+sum on rank~0. That gives the final answer, which rank~0 then writes to
+a file.
+%==================================================
+\section{Setup}
+We ran the tests on the Talapas cluster, with the code compiled using the clusters OpenMPI module. Is that module doesn't have the usual program used for starting MPI jobs, our batch files use Slurm's launched in place.
+
+We use the cant matrix as our input, using 62,451 rows and 62,451 cols. Since the matrix is symmetric the file only stores half of that, giving 2,034,917 nonzeros. Once the other half is filled in the full matrix then has 4,007,383 nonzeros.
+
+There was one node with 8 ranks used for the main run, with each rank having just one CPU. Since the matrix has 4,007,383 nonzeros, and isn't evenly divisible by 8, each rank got 500,923 nonzeros. That is one padding entry added in total, and the last rank has one fewer nonzero to handle than the others, making the work split evenly.
+%==================================================
+\section{Results}
+
+\subsection{Correctness}
+The output was compared line by line with the provided
+\texttt{cant/ans.mtx}, allowing a difference of up to $10^{-6}$. All
+$62{,}451$ entries matched.
+
+\subsection{Timing}
+Table~\ref{tab:time} shows the time for each step on 1 node with
+8 ranks. All times were measured on rank~0 using \texttt{MPI\_Wtime}.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lr}
+\hline
+Step & Time (s) \\
+\hline
+Load (rank 0)   & 1.383993 \\
+Vec Bcast       & 0.016914 \\
+Mat Scatter     & 0.010955 \\
+Lock Init       & 0.000373 \\
+COO SpMV        & 0.004522 \\
+Res Reduce      & 0.001273 \\
+Store (rank 0)  & 0.025727 \\
+\hline
+\end{tabular}
+\caption{Time per step, 1 node, 8 ranks.}
+\label{tab:time}
+\end{table}
+
+% ---- Fill in only if you run multi-node tests; otherwise delete ----
+\begin{table}[h]
+\centering
+\begin{tabular}{lrrr}
+\hline
+Nodes & Scatter & SpMV & Reduce \\
+\hline
+1 & -- & -- & -- \\  % fill in
+2 & -- & -- & -- \\  % fill in
+4 & -- & -- & -- \\  % fill in
+\hline
+\end{tabular}
+\caption{Multi-node runs: 1 rank per node, 28 OpenMP threads per rank
+(times in seconds).}
+\label{tab:nodes}
+\end{table}
+% -------------------------------------------------------------------
+
+%==================================================
+\section{Discussion}
+
+\textbf{Communication has a higher cost  than computing.} 
+Moving the data took around 4.5 m/s which was 6 times longer than the SpMV took, with that taking only around 4.5 m/s. This difference in time is a result of each nonzero needing only 2 floating operations with 16 bytes of data (4 for row index, 4 for col index, 8 for value). Sending nonzeros between ranks is a longer than actually just using it, so on a single multiply, it doesn't pay off to split the matrix through ranks. If the matrix were scarrted once and reused on different multiples, then it would pay off, since the scatter cost is spread between all of them.
+
+\textbf{The biggest cost is loading the file.} 
+We have to read 60 MB of text file on rank 0 and it took 1.38 seconds, which totaled to 95 percent of the time. There is only once rank that does this, so it would not make it any faster to add another rank.
+
+%==================================================
+\section{Conclusion}
+In conclusion, we completed \texttt{spmv\_coo\_naive()} through a broadcast, a scatter, a
+local OpenMP SpMV, using them for each rank, with a final sum-reduce. We can see that it gives the correct result with 8 ranks on cant. The multiply itself is very
+fast, with most of its time just going reading the file and moving data between
+ranks.
+
+\end{document}
